@@ -25,6 +25,7 @@
 # =============================================================================
 
 import os
+import math
 import json
 import time
 import redis
@@ -49,8 +50,8 @@ LAOPOST_BASE   = "https://laopost.aifgrouplaos.com/api"
 LAOTEL_SMS_URL = "https://apicenter.laotel.com:9443/api/sms_center/submit_sms"
 
 LAOPOST_LOGIN  = {
-    "username": os.environ.get("LAOPOST_USER", "thaosuk"),
-    "password": os.environ.get("LAOPOST_PASS", ""),
+    "username": os.environ.get("LAOPOST_USERNAME", "thaosuk"),
+    "password": os.environ.get("LAOPOST_PASSWORD", ""),
 }
 
 TOKEN_FILE     = os.path.expanduser("~/.hermes/postx_token.txt")
@@ -227,10 +228,17 @@ COUNTRY_NAME: dict[str, str] = {
 }
 
 COUNTRY_FLAG: dict[str, str] = {
-    "THAILAND": "🇹🇭", "LAO PEOPLE'S DEMOCRATIC REPUBLIC": "🇱🇦",
-    "LAO PDR": "🇱🇦", "LAOS": "🇱🇦", "CHINA": "🇨🇳", "JAPAN": "🇯🇵",
-    "KOREA": "🇰🇷", "SINGAPORE": "🇸🇬", "MALAYSIA": "🇲🇾",
-    "VIETNAM": "🇻🇳", "UNITED STATES": "🇺🇸", "UNITED KINGDOM": "🇬🇧",
+    "THAILAND": "🇹🇭", "THAILAND (TH)": "🇹🇭", "THAILAND (THA)": "🇹🇭",
+    "LAO PEOPLE'S DEMOCRATIC REPUBLIC": "🇱🇦", "LAO PDR": "🇱🇦",
+    "LAO PEOPLE'S DEMOCRATIC REPUBLIC (LA)": "🇱🇦",
+    "LAOS": "🇱🇦", "CHINA": "🇨🇳", "CHINA (CN)": "🇨🇳",
+    "JAPAN": "🇯🇵", "JAPAN (JP)": "🇯🇵",
+    "KOREA": "🇰🇷", "SOUTH KOREA": "🇰🇷", "KOREA (KR)": "🇰🇷",
+    "SINGAPORE": "🇸🇬", "SINGAPORE (SG)": "🇸🇬",
+    "MALAYSIA": "🇲🇾", "MALAYSIA (MY)": "🇲🇾",
+    "VIETNAM": "🇻🇳", "VIET NAM": "🇻🇳", "VIETNAM (VN)": "🇻🇳",
+    "UNITED STATES": "🇺🇸", "UNITED STATES OF AMERICA": "🇺🇸", "USA": "🇺🇸",
+    "UNITED KINGDOM": "🇬🇧", "UK": "🇬🇧",
     "GERMANY": "🇩🇪", "FRANCE": "🇫🇷", "AUSTRALIA": "🇦🇺",
 }
 
@@ -325,10 +333,34 @@ def format_tracking(
 
     origin_up  = origin_raw.upper()
     dest_up    = destination_raw.upper()
-    origin_fl  = COUNTRY_FLAG.get(origin_up, "🌐")
-    dest_fl    = COUNTRY_FLAG.get(dest_up, "🌐")
-    origin_nm  = COUNTRY_NAME.get(origin_up, origin_raw.title())
-    dest_nm    = COUNTRY_NAME.get(dest_up, destination_raw.title())
+    # Fuzzy match — ลอง exact ก่อน แล้ว prefix match
+    def _get_flag(key):
+        if key in COUNTRY_FLAG:
+            return COUNTRY_FLAG[key]
+        for k, v in COUNTRY_FLAG.items():
+            if key.startswith(k) or k.startswith(key):
+                return v
+        # fallback: ดึง ISO code จาก "(XX)" ท้าย
+        import re
+        m = re.search(r'\(([A-Z]{2})\)$', key)
+        if m:
+            return FLAG.get(m.group(1), "🌐")
+        return "🌐"
+
+    def _get_name(key, raw):
+        if key in COUNTRY_NAME:
+            return COUNTRY_NAME[key]
+        for k, v in COUNTRY_NAME.items():
+            if key.startswith(k):
+                return v
+        # ตัด "(XX)" ออก
+        import re
+        return re.sub(r'\s*\([A-Z]{2,3}\)$', '', raw).title()
+
+    origin_fl  = _get_flag(origin_up)
+    dest_fl    = _get_flag(dest_up)
+    origin_nm  = _get_name(origin_up, origin_raw)
+    dest_nm    = _get_name(dest_up, destination_raw)
 
     lines = [
         f"📦 {tracking_no}",
@@ -506,16 +538,15 @@ def handle_pricing(task: dict, r: redis.Redis) -> dict:
 
     # Build human-readable formatted string (English)
     direction = "domestic" if is_domestic else f"international (country_id={country_id})"
-    price_raw = (data.get("data") or data).get("totalPrice") \
-             or (data.get("data") or data).get("price") \
-             or "N/A"
-    currency  = (data.get("data") or data).get("currency", "LAK")
+    _d        = data.get("data") or {}
+    price_raw = _d.get("totalServicePrice") or _d.get("servicePrice") or "N/A"
+    currency  = _d.get("currency", "LAK")
 
     formatted = (
         f"📦 Pricing — Service #{service_id}\n"
         f"Weight: {weight} kg  |  {direction}\n"
         f"───────────────\n"
-        f"💰 Total: {price_raw:,} {currency}\n"
+        f"💰 Total: {price_raw} {currency}\n"
         f"Quantity: {quantity}"
     )
 
@@ -545,35 +576,71 @@ def handle_offices(task: dict, r: redis.Redis) -> dict:
     province_id = task.get("province_id", "")
     cache_key   = f"cs:cache:offices:{province_id or 'all'}"
 
+    _cached_offices = None
     cached_raw = r.get(cache_key)
     if cached_raw:
         log.info(f"offices: cache hit ({cache_key})")
         try:
-            return json.loads(cached_raw)
+            _cached_offices = json.loads(cached_raw).get("offices", [])
         except json.JSONDecodeError:
             pass
 
-    log.info("offices: calling API")
-    lp_token = get_laopost_token(r)
 
-    try:
-        resp = requests.get(
-            f"{LAOPOST_BASE}/offices?q=getAll",
-            headers={"Authorization": f"Bearer {lp_token}"},
-            timeout=15,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-    except requests.RequestException as e:
-        log.error(f"Offices API error: {e}")
-        return {"status": "error", "error": str(e)}
 
-    offices = (data.get("data") or {}).get("rows") or data.get("data") or []
+    if _cached_offices is None:
+        log.info("offices: calling API")
+        lp_token = get_laopost_token(r)
+        try:
+            resp = requests.get(
+                f"{LAOPOST_BASE}/offices?q=getAll",
+                headers={"Authorization": f"Bearer {lp_token}"},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except requests.RequestException as e:
+            log.error(f"Offices API error: {e}")
+            return {"status": "error", "error": str(e)}
+
+        _raw_list = data.get("data") or []
+        _cached_offices = _raw_list.get("rows") if isinstance(_raw_list, dict) else _raw_list if isinstance(_raw_list, list) else []
+
+        # Save to cache (unsorted)
+        _cache_result = {"status": "ok", "source": "api", "count": len(_cached_offices), "offices": _cached_offices, "formatted": ""}
+        r.setex(cache_key, 86400, json.dumps(_cache_result, ensure_ascii=False))
+        log.info(f"offices: cached {len(_cached_offices)} offices")
+
+    offices = _cached_offices
 
     # Filter by province if requested
     if province_id and isinstance(offices, list):
         offices = [o for o in offices
                    if str(o.get("provinceId", "")) == str(province_id)]
+
+    # GPS-based sorting — ถ้ามี lat/lng ให้เรียงตามระยะทาง
+    # NOTE: sort หลัง cache load เสมอ — ไม่ save sorted result ลง cache
+    lat = task.get("lat") or task.get("latitude")
+    lng = task.get("lng") or task.get("longitude")
+
+    def _haversine(lat1, lng1, lat2, lng2):
+        R = 6371000  # meters
+        p = math.pi / 180
+        a = math.sin((lat2-lat1)*p/2)**2 + math.cos(lat1*p)*math.cos(lat2*p)*math.sin((lng2-lng1)*p/2)**2
+        return 2 * R * math.asin(math.sqrt(a))
+
+    if lat and lng:
+        try:
+            lat, lng = float(lat), float(lng)
+            def _dist(o):
+                olat = o.get("latitude") or o.get("lat")
+                olng = o.get("longitude") or o.get("lng")
+                if olat and olng:
+                    return _haversine(lat, lng, float(olat), float(olng))
+                return 999999
+            offices = sorted(offices, key=_dist)
+        except Exception:
+            pass
+
 
     # Format top-5 for WhatsApp (full list in raw)
     lines = ["🏣 Lao Post Offices", "───────────────"]
@@ -581,11 +648,24 @@ def handle_offices(task: dict, r: redis.Redis) -> dict:
         name = o.get("name") or o.get("officeName") or "Office"
         addr = o.get("address") or o.get("district") or ""
         phone = o.get("phone") or ""
-        lines.append(f"• {name}")
+        # แสดงระยะทางถ้ามี GPS
+        dist_str = ""
+        if lat and lng:
+            olat = o.get("latitude") or o.get("lat")
+            olng = o.get("longitude") or o.get("lng")
+            if olat and olng:
+                d = _haversine(lat, lng, float(olat), float(olng))
+                dist_str = f" ({d/1000:.1f} km)" if d >= 1000 else f" ({int(d)} m)"
+        lines.append(f"• {name}{dist_str}")
         if addr:
             lines.append(f"  📍 {addr}")
         if phone:
             lines.append(f"  📞 {phone}")
+        # Google Maps link ถ้ามีพิกัด
+        olat = o.get("latitude") or o.get("lat")
+        olng = o.get("longitude") or o.get("lng")
+        if olat and olng:
+            lines.append(f"  🗺️ https://maps.google.com/?q={olat},{olng}")
 
     if len(offices) > 5:
         lines.append(f"…and {len(offices) - 5} more offices")
@@ -837,13 +917,13 @@ def handle_postcode(task: dict, r: redis.Redis) -> dict:
     # Format top results
     lines = ["📮 Postcode Lookup", "───────────────"]
     for pc in rows[:5]:
-        code  = pc.get("postcode") or pc.get("code") or "N/A"
-        vill  = pc.get("village") or pc.get("villageLa") or ""
-        dist  = pc.get("district") or ""
-        prov  = pc.get("province") or ""
-        lines.append(f"• {code}  {vill}")
-        if dist or prov:
-            lines.append(f"  {dist}, {prov}".strip(", "))
+        code = pc.get("postcode") or pc.get("code") or "N/A"
+        # district / province อาจเป็น nested object
+        dist_raw = pc.get("district") or {}
+        prov_raw = pc.get("province") or {}
+        dist = dist_raw.get("nameEn") or dist_raw.get("name") or (dist_raw if isinstance(dist_raw, str) else "")
+        prov = prov_raw.get("nameEn") or prov_raw.get("name") or (prov_raw if isinstance(prov_raw, str) else "")
+        lines.append(f"• {code}  {dist}, {prov}".rstrip(", "))
 
     if not rows:
         lines.append("No postcodes found for the given area.")
