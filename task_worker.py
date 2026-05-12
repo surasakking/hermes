@@ -649,9 +649,10 @@ def handle_offices(task: dict, r: redis.Redis) -> dict:
             pass
 
 
-    # Format offices — top5 ถ้ามี GPS, ทั้งหมดถ้าไม่มี GPS
-    show_all = not (lat and lng)
-    display = offices if show_all else offices[:5]
+    # Format offices
+    # - ไม่มี GPS → แสดงทั้งหมด (ไม่ตัด)
+    # - มี GPS → offices ถูก filter รัศมีแล้ว แสดงทั้งหมดที่ filter ได้
+    display = offices
     lines = ["🏣 Lao Post Offices", "───────────────"]
     for o in display:
         name = o.get("name") or o.get("officeName") or "Office"
@@ -676,8 +677,7 @@ def handle_offices(task: dict, r: redis.Redis) -> dict:
         if olat and olng:
             lines.append(f"  🗺️ https://maps.google.com/?q={olat},{olng}")
 
-    if not show_all and len(offices) > 5:
-        lines.append(f"…and {len(offices) - 5} more offices")
+    # ไม่แสดง "...and more" — แสดงครบทุกสาขาที่ filter แล้ว
 
     result = {
         "status":    "ok",
