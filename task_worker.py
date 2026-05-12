@@ -953,14 +953,163 @@ def handle_postcode(task: dict, r: redis.Redis) -> dict:
 # Router
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# handle_services
+# ---------------------------------------------------------------------------
+
+def handle_services(task: dict, r: redis.Redis) -> dict:
+    """
+    GET LaoPost /api/services
+    Cache: cs:cache:services:{domestic} TTL=86400s
+    task: { domestic: true/false/null }
+    """
+    domestic = task.get("domestic")
+    cache_key = f"cs:cache:services:{domestic}"
+
+    cached_raw = r.get(cache_key)
+    if cached_raw:
+        log.info(f"services: cache hit ({cache_key})")
+        try:
+            return json.loads(cached_raw)
+        except json.JSONDecodeError:
+            pass
+
+    log.info(f"services: calling API domestic={domestic}")
+    lp_token = get_laopost_token(r)
+    all_rows = []
+
+
+    for page in [1, 2, 3]:
+        try:
+            resp = requests.get(
+                f"{LAOPOST_BASE}/services",
+                params={"page": page},
+                headers={"Authorization": f"Bearer {lp_token}"},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            rows = (data.get("data") or {}).get("rows") or []
+            if not rows:
+                break
+            all_rows.extend(rows)
+            if not (data.get("data") or {}).get("nextPage"):
+                break
+        except requests.RequestException as e:
+            log.error(f"Services API error: {e}")
+            return {"status": "error", "error": str(e)}
+
+    if domestic is not None:
+        all_rows = [s for s in all_rows if s.get("domestic") == domestic]
+
+    lines = ["📋 ບໍລິການໄປສະນີລາວ", "───────────────"]
+    for s in all_rows:
+        dom_label = "ພາຍໃນ" if s.get("domestic") else "ຕ່າງປະເທດ"
+        name = s.get("name", "").split(" - ")[0].strip()
+        lines.append(f"• {name} (ID:{s['id']}) — {dom_label}")
+
+    result = {
+        "status":    "ok",
+        "source":    "api",
+        "count":     len(all_rows),
+        "formatted": "\n".join(lines),
+        "services":  [{"id": s["id"], "name": s["name"],
+                       "code": s.get("code", ""),
+                       "domestic": s.get("domestic", False)} for s in all_rows],
+    }
+
+    r.setex(cache_key, 86400, json.dumps(result, ensure_ascii=False))
+    log.info(f"services: done count={len(all_rows)}")
+    return result
+
+
+# ---------------------------------------------------------------------------
+# handle_detect_location
+# ---------------------------------------------------------------------------
+
+def handle_detect_location(task: dict, r: redis.Redis) -> dict:
+    """
+    ตรวจว่าชื่อสถานที่อยู่ในลาวหรือไม่ โดย search postcode API
+    task: { place_name: "ປາກເຊ" }
+    """
+    place = str(task.get("place_name", "")).strip().lower()
+    if not place:
+        return {"status": "error", "error": "place_name missing"}
+
+    # ดึง postcode cache
+    # ดึง postcode cache ทั้งหมด (157 records, 16 pages)
+    cache_key = "cs:cache:postcode:all"
+    cached_raw = r.get(cache_key)
+    if not cached_raw:
+        lp_token = get_laopost_token(r)
+        all_rows = []
+        try:
+            for page in range(1, 20):
+                resp = requests.get(
+                    f"{LAOPOST_BASE}/postcodes",
+                    params={"page": page},
+                    headers={"Authorization": f"Bearer {lp_token}"},
+                    timeout=15,
+                )
+                resp.raise_for_status()
+                data = resp.json().get("data", {})
+                rows = data.get("rows", [])
+                if not rows:
+                    break
+                all_rows.extend(rows)
+                if not data.get("nextPage"):
+                    break
+            cache_data = {"status": "ok", "postcodes": all_rows}
+            r.setex(cache_key, 86400, json.dumps(cache_data, ensure_ascii=False))
+            log.info(f"detect_location: cached {len(all_rows)} postcodes")
+        except Exception as e:
+            return {"status": "error", "error": str(e)}
+    else:
+        cache_data = json.loads(cached_raw)
+
+    postcodes = cache_data.get("postcodes", [])
+
+    for pc in postcodes:
+        dist = pc.get("district") or {}
+        prov = pc.get("province") or {}
+        dist_en = (dist.get("nameEn") or "").lower()
+        dist_lo = (dist.get("name") or "").lower()
+        prov_en = (prov.get("nameEn") or "").lower()
+        prov_lo = (prov.get("name") or "").lower()
+        prov_id = prov.get("id") or dist.get("provinceId")
+
+        for name in [dist_en, dist_lo, prov_en, prov_lo]:
+            if name and (place in name or name in place):
+                return {
+                    "status":        "ok",
+                    "is_domestic":   True,
+                    "province_id":   str(prov_id or ""),
+                    "province_name": prov.get("nameEn") or prov.get("name") or "",
+                    "district_name": dist.get("nameEn") or dist.get("name") or "",
+                    "confidence":    "high",
+                    "formatted":     f"✅ {task.get('place_name')} ຢູ່ໃນລາວ (isDomestic=true)",
+                }
+
+    return {
+        "status":        "ok",
+        "is_domestic":   False,
+        "province_id":   "",
+        "province_name": "",
+        "confidence":    "low",
+        "formatted":     f"🌐 {task.get('place_name')} ບໍ່ພົບໃນລາວ (isDomestic=false)",
+    }
+
+
 HANDLERS = {
-    "tracking": handle_tracking,
-    "pricing":  handle_pricing,
-    "offices":  handle_offices,
-    "members":  handle_members,
-    "otp":      handle_otp,
-    "sms":      handle_sms,
-    "postcode": handle_postcode,
+    "tracking":        handle_tracking,
+    "pricing":         handle_pricing,
+    "offices":         handle_offices,
+    "members":         handle_members,
+    "otp":             handle_otp,
+    "sms":             handle_sms,
+    "postcode":        handle_postcode,
+    "services":        handle_services,
+    "detect_location": handle_detect_location,
 }
 
 
