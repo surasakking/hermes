@@ -591,8 +591,11 @@ def handle_offices(task: dict, r: redis.Redis) -> dict:
         log.info("offices: calling API")
         lp_token = get_laopost_token(r)
         try:
+            _offices_url = f"{LAOPOST_BASE}/offices?q=getAll"
+            if province_id:
+                _offices_url += f"&provinceId={province_id}"
             resp = requests.get(
-                f"{LAOPOST_BASE}/offices?q=getAll",
+                _offices_url,
                 headers={"Authorization": f"Bearer {lp_token}"},
                 timeout=15,
             )
@@ -638,13 +641,19 @@ def handle_offices(task: dict, r: redis.Redis) -> dict:
                     return _haversine(lat, lng, float(olat), float(olng))
                 return 999999
             offices = sorted(offices, key=_dist)
+            # Filter ตามรัศมี (default 5km) — ถ้าไม่มีผลในรัศมี fallback top5
+            radius_m = float(task.get("radius", 5000))
+            in_radius = [o for o in offices if _dist(o) <= radius_m]
+            offices = in_radius if in_radius else offices[:5]
         except Exception:
             pass
 
 
-    # Format top-5 for WhatsApp (full list in raw)
+    # Format offices — top5 ถ้ามี GPS, ทั้งหมดถ้าไม่มี GPS
+    show_all = not (lat and lng)
+    display = offices if show_all else offices[:5]
     lines = ["🏣 Lao Post Offices", "───────────────"]
-    for o in offices[:5]:
+    for o in display:
         name = o.get("name") or o.get("officeName") or "Office"
         addr = o.get("address") or o.get("district") or ""
         phone = o.get("phone") or ""
@@ -667,7 +676,7 @@ def handle_offices(task: dict, r: redis.Redis) -> dict:
         if olat and olng:
             lines.append(f"  🗺️ https://maps.google.com/?q={olat},{olng}")
 
-    if len(offices) > 5:
+    if not show_all and len(offices) > 5:
         lines.append(f"…and {len(offices) - 5} more offices")
 
     result = {
