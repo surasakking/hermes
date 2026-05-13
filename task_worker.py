@@ -470,7 +470,17 @@ def handle_tracking(task: dict, r: redis.Redis) -> dict:
     if cached_raw:
         log.info(f"tracking {tracking_no}: cache hit")
         try:
-            return json.loads(cached_raw)
+            cached = json.loads(cached_raw)
+            # ถ้า cache มี events ให้ reformat ด้วย lang ที่ถูกต้อง
+            if cached.get("events"):
+                cached["formatted"] = format_tracking(
+                    tracking_no,
+                    cached.get("origin", ""),
+                    cached.get("destination", ""),
+                    cached["events"],
+                    lang=lang,
+                )
+            return cached
         except json.JSONDecodeError:
             pass  # cache corrupt — fall through
 
