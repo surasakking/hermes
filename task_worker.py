@@ -233,7 +233,7 @@ COUNTRY_FLAG: dict[str, str] = {
     "LAO PEOPLE'S DEMOCRATIC REPUBLIC (LA)": "🇱🇦",
     "LAOS": "🇱🇦", "CHINA": "🇨🇳", "CHINA (CN)": "🇨🇳",
     "JAPAN": "🇯🇵", "JAPAN (JP)": "🇯🇵",
-    "KOREA": "🇰🇷", "SOUTH KOREA": "🇰🇷", "KOREA (KR)": "🇰🇷",
+    "KOREA": "🇰🇷", "SOUTH KOREA": "🇰🇷", "KOREA (KR)": "🇰🇷", "KOREA (REP.)": "🇰🇷", "KOREA, REPUBLIC OF": "🇰🇷",
     "SINGAPORE": "🇸🇬", "SINGAPORE (SG)": "🇸🇬",
     "MALAYSIA": "🇲🇾", "MALAYSIA (MY)": "🇲🇾",
     "VIETNAM": "🇻🇳", "VIET NAM": "🇻🇳", "VIETNAM (VN)": "🇻🇳",
@@ -337,9 +337,11 @@ def translate_upu_names(event_codes: list[str], upu_names: list[str], lang: str)
     if not api_key:
         return dict(zip(event_codes, upu_names))
 
-    pairs = "\n".join(f"{code}: {name}" for code, name in zip(event_codes, upu_names))
-    prompt = (f"Translate these postal tracking status labels to language code '{lang}'. "
-              f"Reply ONLY with a single JSON object. No explanation.\n{pairs}")
+    import json as _json
+    input_json = _json.dumps(dict(zip(event_codes, upu_names)), ensure_ascii=False)
+    prompt = (f"You are a translator. Translate ONLY the values (not keys) to language code '{lang}'.\n"
+              f"Input JSON: {input_json}\n"
+              f"Output: same JSON structure with translated values. Pure target language script only.")
     try:
         resp = requests.post(
             "https://openrouter.ai/api/v1/chat/completions",
@@ -351,7 +353,9 @@ def translate_upu_names(event_codes: list[str], upu_names: list[str], lang: str)
         resp.raise_for_status()
         text = resp.json()["choices"][0]["message"]["content"].strip()
         text = _re.sub(r"```json|```", "", text).strip()
-        return json.loads(text)
+        result = json.loads(text)
+        import re as _re2
+        return {k: _re2.sub(r'^[A-Z]{2,3}[\d]*:\s*', '', v) for k, v in result.items()}
     except Exception as e:
         log.warning(f"translate_upu_names failed: {e}")
         return dict(zip(event_codes, upu_names))
@@ -452,7 +456,10 @@ def handle_tracking(task: dict, r: redis.Redis) -> dict:
     Cache result in cs:cache:tracking:{no} TTL=3600s
     """
     tracking_no = task.get("tracking_no", "").strip().upper()
-    lang = task.get("lang", "en").lower()
+    # Default lang จาก reply_to profile
+    reply_to = task.get("reply_to", "")
+    default_lang = "lo" if "thaosuk" in reply_to else "en"
+    lang = task.get("lang", default_lang).lower()
     if not tracking_no:
         return {"status": "error", "error": "tracking_no missing"}
 
