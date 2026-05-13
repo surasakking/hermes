@@ -318,16 +318,55 @@ def get_status_phrases(events: list[dict]) -> dict:
     return {"status": "ACTIVE", "days": days, "phrase": ""}
 
 
+
+# ---------------------------------------------------------------------------
+# LLM-based UPU status translation via local Ollama
+# ---------------------------------------------------------------------------
+
+def translate_upu_names(event_codes: list[str], upu_names: list[str], lang: str) -> dict[str, str]:
+    """
+    Translate UPU event names via OpenRouter Gemini Flash.
+    Falls back to English on error.
+    """
+    import os, re as _re
+    log.info(f"translate_upu_names: lang={lang} codes={event_codes}")
+    if lang == "en" or not event_codes:
+        return dict(zip(event_codes, upu_names))
+
+    api_key = os.environ.get("OPENROUTER_API_KEY", "")
+    if not api_key:
+        return dict(zip(event_codes, upu_names))
+
+    pairs = "\n".join(f"{code}: {name}" for code, name in zip(event_codes, upu_names))
+    prompt = (f"Translate these postal tracking status labels to language code '{lang}'. "
+              f"Reply ONLY with a single JSON object. No explanation.\n{pairs}")
+    try:
+        resp = requests.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json={"model": "google/gemini-2.5-flash", "max_tokens": 300,
+                  "messages": [{"role": "user", "content": prompt}]},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        text = resp.json()["choices"][0]["message"]["content"].strip()
+        text = _re.sub(r"```json|```", "", text).strip()
+        return json.loads(text)
+    except Exception as e:
+        log.warning(f"translate_upu_names failed: {e}")
+        return dict(zip(event_codes, upu_names))
+
+
 def format_tracking(
     tracking_no: str,
     origin_raw: str,
     destination_raw: str,
     events: list[dict],
+    lang: str = "en",
 ) -> str:
     """
-    Build the WhatsApp-formatted English tracking string.
-    100% English output — Thaosuk LLM translates at presentation layer.
-    RULE: only use eventName + eventLocation, NEVER eventNameLa / eventLocationLa.
+    Build the WhatsApp-formatted tracking string in the requested language.
+    lang: BCP-47 code e.g. "lo", "th", "en", "zh"
     """
     sep = "───────────────"
 
@@ -362,6 +401,11 @@ def format_tracking(
     origin_nm  = _get_name(origin_up, origin_raw)
     dest_nm    = _get_name(dest_up, destination_raw)
 
+    # Translate UPU names if needed
+    all_codes = [ev.get("eventCd", "") for ev in events]
+    all_names = [UPU_NAME.get(ev.get("eventCd", ""), ev.get("eventName", "")) for ev in events]
+    name_map = translate_upu_names(all_codes, all_names, lang)
+
     lines = [
         f"📦 {tracking_no}",
         f"{origin_fl} {origin_nm}  ➜  {dest_fl} {dest_nm}",
@@ -374,7 +418,7 @@ def format_tracking(
         latest   = events[0]
         ev_code  = latest.get("eventCd", "")
         ev_emoji = UPU_EMOJI.get(ev_code, "📦")
-        ev_name  = UPU_NAME.get(ev_code, latest.get("eventName", "Update"))
+        ev_name  = name_map.get(ev_code) or UPU_NAME.get(ev_code, latest.get("eventName", "Update"))
         lines.append(f"\n{ev_emoji} {ev_name}")
         if staleness["phrase"]:
             lines.append(staleness["phrase"])
@@ -385,7 +429,7 @@ def format_tracking(
     for ev in events[:8]:
         ev_code = ev.get("eventCd", "")
         # CRITICAL: use eventName (English), never eventNameLa
-        ev_name = UPU_NAME.get(ev_code) or ev.get("eventName", "Update")
+        ev_name = name_map.get(ev_code) or UPU_NAME.get(ev_code) or ev.get("eventName", "Update")
         ev_emoji = UPU_EMOJI.get(ev_code, "📦")
         ev_dt   = format_date_en(ev.get("eventDt", ""))
         # CRITICAL: use eventLocation (IMPC code), never eventLocationLa
@@ -408,10 +452,11 @@ def handle_tracking(task: dict, r: redis.Redis) -> dict:
     Cache result in cs:cache:tracking:{no} TTL=3600s
     """
     tracking_no = task.get("tracking_no", "").strip().upper()
+    lang = task.get("lang", "en").lower()
     if not tracking_no:
         return {"status": "error", "error": "tracking_no missing"}
 
-    cache_key = f"cs:cache:tracking:{tracking_no}"
+    cache_key = f"cs:cache:tracking:{tracking_no}:{lang}"
 
     # Cache hit
     cached_raw = r.get(cache_key)
@@ -449,18 +494,21 @@ def handle_tracking(task: dict, r: redis.Redis) -> dict:
     origin      = data.get("originCountryName", "Unknown")
     destination = data.get("destinationCountryName", "Unknown")
     # CRITICAL: use trackingUpuEvent list; take eventName (EN) + eventLocation only
-    events = [
-        {
-            "eventCd":       ev.get("eventCd", ""),
-            "eventName":     ev.get("eventName", ""),    # ✅ English only
-            "eventLocation": ev.get("eventLocation", ""), # ✅ IMPC code only
-            "eventDt":       ev.get("eventDt", ""),
-            # eventNameLa and eventLocationLa intentionally excluded
-        }
-        for ev in (data.get("trackingUpuEvent") or [])
-    ]
+    events = sorted(
+        [
+            {
+                "eventCd":       ev.get("eventCd", ""),
+                "eventName":     ev.get("eventName", ""),
+                "eventLocation": ev.get("eventLocation", ""),
+                "eventDt":       ev.get("eventDt", ""),
+            }
+            for ev in (data.get("trackingUpuEvent") or [])
+        ],
+        key=lambda e: e.get("eventDt", ""),
+        reverse=True,
+    )
 
-    formatted  = format_tracking(tracking_no, origin, destination, events)
+    formatted  = format_tracking(tracking_no, origin, destination, events, lang=lang)
     staleness  = get_status_phrases(events)
     latest_cd  = events[0].get("eventCd", "") if events else ""
 
@@ -478,7 +526,7 @@ def handle_tracking(task: dict, r: redis.Redis) -> dict:
     }
 
     r.setex(cache_key, 3600, json.dumps(result, ensure_ascii=False))
-    log.info(f"tracking {tracking_no}: done ({latest_cd}, {staleness['status']})")
+    log.info(f"tracking {tracking_no}: done ({latest_cd}, {staleness['status']}, lang={lang})")
     return result
 
 # ---------------------------------------------------------------------------
