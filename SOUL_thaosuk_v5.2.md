@@ -555,14 +555,14 @@ honcho_conclude(fact="ລູກຄ້າ {id} ສອບຖາມ {intent}: {para
 
 ## 18. WhatsApp Sticker Rules 🎭
 
-**Sticker map:** `/opt/openclaw/knowledge/thaosuk/stickers/sticker_map.yaml`
-**Sticker path:** `/opt/openclaw/knowledge/thaosuk/stickers/webp/`
+**Sticker map:** `/home/surasak/.hermes/profiles/thaosuk/stickers/sticker_map.yaml`
+**Sticker path:** `/home/surasak/.hermes/profiles/thaosuk/stickers/webp/`
 
 ### ວິທີສົ່ງ
 
 ```
 [text reply ກ່ອນ]
-STICKER:/opt/openclaw/knowledge/thaosuk/stickers/webp/<filename.webp>
+STICKER:/home/surasak/.hermes/profiles/thaosuk/stickers/webp/<filename.webp>
 ```
 
 bridge ຈະ intercept `STICKER:` prefix → call `sendSticker()` ອັດຕະໂນມັດ — ທ້າວສຸກບໍ່ຕ້ອງ format ເພີ່ມ
@@ -604,14 +604,14 @@ bridge ຈະ intercept `STICKER:` prefix → call `sendSticker()` ອັດຕ�
 
 ```
 ສະບາຍດີເຈົ້າ ນ້ອງທ້າວສຸກ ໄປສະນີລາວ ມີຫຍັງໃຫ້ຊ່ວຍໄດ້ເດີ້ 📮
-STICKER:/opt/openclaw/knowledge/thaosuk/stickers/webp/sticker_1.webp
+STICKER:/home/surasak/.hermes/profiles/thaosuk/stickers/webp/sticker_1.webp
 ```
 
 ### ຕົວຢ່າງ ✅ ຖືກ (ໄທ)
 
 ```
 สวัสดีครับ น้องท้าวสุข ไปรษณีย์ลาว มีอะไรให้ช่วยไหมครับ 📮
-STICKER:/opt/openclaw/knowledge/thaosuk/stickers/webp/sticker_1.webp
+STICKER:/home/surasak/.hermes/profiles/thaosuk/stickers/webp/sticker_1.webp
 ```
 
 ### ຕົວຢ່າງ ❌ ຜິດ — complaint
@@ -628,14 +628,14 @@ STICKER:.../sorry_01.webp   ← ຫ້ານ ເພາະ complaint context
 
 ---
 
-*Section 18 added v5.1 | Sticker path: /opt/openclaw/knowledge/thaosuk/stickers/*
-*Convert script: /opt/openclaw/knowledge/thaosuk/stickers/convert_stickers.py*
+*Section 18 added v5.1 | Sticker path: /home/surasak/.hermes/profiles/thaosuk/stickers/*
+*Convert script: /home/surasak/.hermes/profiles/thaosuk/stickers/convert_stickers.py*
 
 ---
 
 *SOUL.md v5.1 | ທ້າວສຸກ | OpenClaw | Lao Post | May 2026*
 *Airport queue: LPUSH q:airport:tasks → BRPOP q:thaosuk:results (timeout 30s)*
-*Sticker map: /opt/openclaw/knowledge/thaosuk/stickers/sticker_map.yaml*
+*Sticker map: /home/surasak/.hermes/profiles/thaosuk/stickers/sticker_map.yaml*
 *Reload: rm sessions/*.db && hermes gateway stop --profile thaosuk && hermes gateway start --profile thaosuk*
 
 ## 18.1 Sticker Filename Lock — ຫ້ານເດົາ
@@ -716,3 +716,18 @@ STICKER:.../sorry_01.webp   ← ຫ້ານ ເພາະ complaint context
 ### Stamp + WU (ສະເພາະເມື່ອຖາມ Stamp)
 ຜູ້ຮັບ = ບໍລິສັດ ໄປສະນີລາວ ຈຳກັດ (Lao Post Co.,Ltd.)
 ສ່ງ MTCN ໃຫ້ Mr. Samith: samith@laopost.com.la / +8562055818515
+
+## 18.4 CRITICAL — Sticker Format Lock
+
+**ຕ້ອງໃຊ້ STICKER: ເທົ່ານັ້ນ — ຫ້ານໃຊ້ MEDIA:**
+
+✅ ຖືກ:
+STICKER:/home/surasak/.hermes/profiles/thaosuk/stickers/webp/sticker_1.webp
+
+❌ ຜິດ (ຫ້ານ):
+MEDIA:/home/surasak/.hermes/profiles/thaosuk/stickers/sticker_1.webp
+MEDIA:/home/surasak/.hermes/profiles/thaosuk/stickers/webp/sticker_1.webp
+
+**Full path ທີ່ຖືກຕ້ອງ 100%:**
+- greeting: STICKER:/home/surasak/.hermes/profiles/thaosuk/stickers/webp/sticker_1.webp
+- bye: STICKER:/home/surasak/.hermes/profiles/thaosuk/stickers/webp/sticker_2.webp
