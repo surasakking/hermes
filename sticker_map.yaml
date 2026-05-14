@@ -1,0 +1,58 @@
+# sticker_map.yaml — Thaosuk WhatsApp Sticker Map
+# Updated: May 2026 — mapped from actual sticker content
+
+sticker_rules:
+  max_per_reply: 1
+  send_after_text: true
+  max_per_session: 4
+  no_consecutive: true
+  blocked_contexts:
+    - complaint
+    - error
+    - escalation
+    - financial
+    - lost_parcel
+    - angry_customer
+    - stale_critical
+    - tracking_result
+
+stickers:
+
+  greeting:
+    context: ທັກທາຍຕອນເລີ່ມ session
+    send_once_per_session: true
+    files:
+      - /opt/openclaw/knowledge/thaosuk/stickers/webp/sticker_1.webp
+
+  thanks:
+    context: ຂອບໃຈລູກຄ້າ
+    files:
+      - /opt/openclaw/knowledge/thaosuk/stickers/webp/sticker_2.webp
+      - /opt/openclaw/knowledge/thaosuk/stickers/webp/sticker_3.webp
+
+  wait:
+    context: ລໍຖ້າ / ກຳລັງກວດສອບ
+    files:
+      - /opt/openclaw/knowledge/thaosuk/stickers/webp/sticker_4.webp
+      - /opt/openclaw/knowledge/thaosuk/stickers/webp/sticker_7.webp
+
+
+  success:
+    context: ແຈ້ງຜົນສຳເລັດ / ໄດ້ລາຄາ / ສຳເລັດ
+    files:
+      - /opt/openclaw/knowledge/thaosuk/stickers/webp/sticker_5.webp
+
+  bye:
+    context: ລາກ່ອນ / ປິດການສົນທະນາ
+    files:
+      - /opt/openclaw/knowledge/thaosuk/stickers/webp/sticker_6.webp
+
+  delivered:
+    context: ພັດສະດຸຈັດສົ່ງສຳເລັດ (event EMI)
+    files:
+      - /opt/openclaw/knowledge/thaosuk/stickers/webp/sticker_8.webp
+
+  sorry:
+    context: ຂໍໂທດ (non-complaint only)
+    files:
+      - /opt/openclaw/knowledge/thaosuk/stickers/webp/sticker_9.webp

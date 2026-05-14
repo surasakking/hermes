@@ -25,7 +25,6 @@
 # =============================================================================
 
 import os
-import math
 import json
 import time
 import redis
@@ -50,8 +49,8 @@ LAOPOST_BASE   = "https://laopost.aifgrouplaos.com/api"
 LAOTEL_SMS_URL = "https://apicenter.laotel.com:9443/api/sms_center/submit_sms"
 
 LAOPOST_LOGIN  = {
-    "username": os.environ.get("LAOPOST_USERNAME", "thaosuk"),
-    "password": os.environ.get("LAOPOST_PASSWORD", ""),
+    "username": os.environ.get("LAOPOST_USER", "thaosuk"),
+    "password": os.environ.get("LAOPOST_PASS", ""),
 }
 
 TOKEN_FILE     = os.path.expanduser("~/.hermes/postx_token.txt")
@@ -228,17 +227,10 @@ COUNTRY_NAME: dict[str, str] = {
 }
 
 COUNTRY_FLAG: dict[str, str] = {
-    "THAILAND": "🇹🇭", "THAILAND (TH)": "🇹🇭", "THAILAND (THA)": "🇹🇭",
-    "LAO PEOPLE'S DEMOCRATIC REPUBLIC": "🇱🇦", "LAO PDR": "🇱🇦",
-    "LAO PEOPLE'S DEMOCRATIC REPUBLIC (LA)": "🇱🇦",
-    "LAOS": "🇱🇦", "CHINA": "🇨🇳", "CHINA (CN)": "🇨🇳",
-    "JAPAN": "🇯🇵", "JAPAN (JP)": "🇯🇵",
-    "KOREA": "🇰🇷", "SOUTH KOREA": "🇰🇷", "KOREA (KR)": "🇰🇷", "KOREA (REP.)": "🇰🇷", "KOREA, REPUBLIC OF": "🇰🇷",
-    "SINGAPORE": "🇸🇬", "SINGAPORE (SG)": "🇸🇬",
-    "MALAYSIA": "🇲🇾", "MALAYSIA (MY)": "🇲🇾",
-    "VIETNAM": "🇻🇳", "VIET NAM": "🇻🇳", "VIETNAM (VN)": "🇻🇳",
-    "UNITED STATES": "🇺🇸", "UNITED STATES OF AMERICA": "🇺🇸", "USA": "🇺🇸",
-    "UNITED KINGDOM": "🇬🇧", "UK": "🇬🇧",
+    "THAILAND": "🇹🇭", "LAO PEOPLE'S DEMOCRATIC REPUBLIC": "🇱🇦",
+    "LAO PDR": "🇱🇦", "LAOS": "🇱🇦", "CHINA": "🇨🇳", "JAPAN": "🇯🇵",
+    "KOREA": "🇰🇷", "SINGAPORE": "🇸🇬", "MALAYSIA": "🇲🇾",
+    "VIETNAM": "🇻🇳", "UNITED STATES": "🇺🇸", "UNITED KINGDOM": "🇬🇧",
     "GERMANY": "🇩🇪", "FRANCE": "🇫🇷", "AUSTRALIA": "🇦🇺",
 }
 
@@ -318,97 +310,25 @@ def get_status_phrases(events: list[dict]) -> dict:
     return {"status": "ACTIVE", "days": days, "phrase": ""}
 
 
-
-# ---------------------------------------------------------------------------
-# LLM-based UPU status translation via local Ollama
-# ---------------------------------------------------------------------------
-
-def translate_upu_names(event_codes: list[str], upu_names: list[str], lang: str) -> dict[str, str]:
-    """
-    Translate UPU event names via OpenRouter Gemini Flash.
-    Falls back to English on error.
-    """
-    import os, re as _re
-    log.info(f"translate_upu_names: lang={lang} codes={event_codes}")
-    if lang == "en" or not event_codes:
-        return dict(zip(event_codes, upu_names))
-
-    api_key = os.environ.get("OPENROUTER_API_KEY", "")
-    if not api_key:
-        return dict(zip(event_codes, upu_names))
-
-    import json as _json
-    input_json = _json.dumps(dict(zip(event_codes, upu_names)), ensure_ascii=False)
-    prompt = (f"You are a translator. Translate ONLY the values (not keys) to language code '{lang}'.\n"
-              f"Input JSON: {input_json}\n"
-              f"Output: same JSON structure with translated values. Pure target language script only.")
-    try:
-        resp = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={"model": "google/gemini-2.5-flash", "max_tokens": 300,
-                  "messages": [{"role": "user", "content": prompt}]},
-            timeout=10,
-        )
-        resp.raise_for_status()
-        text = resp.json()["choices"][0]["message"]["content"].strip()
-        text = _re.sub(r"```json|```", "", text).strip()
-        result = json.loads(text)
-        import re as _re2
-        return {k: _re2.sub(r'^[A-Z]{2,3}[\d]*:\s*', '', v) for k, v in result.items()}
-    except Exception as e:
-        log.warning(f"translate_upu_names failed: {e}")
-        return dict(zip(event_codes, upu_names))
-
-
 def format_tracking(
     tracking_no: str,
     origin_raw: str,
     destination_raw: str,
     events: list[dict],
-    lang: str = "en",
 ) -> str:
     """
-    Build the WhatsApp-formatted tracking string in the requested language.
-    lang: BCP-47 code e.g. "lo", "th", "en", "zh"
+    Build the WhatsApp-formatted English tracking string.
+    100% English output — Thaosuk LLM translates at presentation layer.
+    RULE: only use eventName + eventLocation, NEVER eventNameLa / eventLocationLa.
     """
     sep = "───────────────"
 
     origin_up  = origin_raw.upper()
     dest_up    = destination_raw.upper()
-    # Fuzzy match — ลอง exact ก่อน แล้ว prefix match
-    def _get_flag(key):
-        if key in COUNTRY_FLAG:
-            return COUNTRY_FLAG[key]
-        for k, v in COUNTRY_FLAG.items():
-            if key.startswith(k) or k.startswith(key):
-                return v
-        # fallback: ดึง ISO code จาก "(XX)" ท้าย
-        import re
-        m = re.search(r'\(([A-Z]{2})\)$', key)
-        if m:
-            return FLAG.get(m.group(1), "🌐")
-        return "🌐"
-
-    def _get_name(key, raw):
-        if key in COUNTRY_NAME:
-            return COUNTRY_NAME[key]
-        for k, v in COUNTRY_NAME.items():
-            if key.startswith(k):
-                return v
-        # ตัด "(XX)" ออก
-        import re
-        return re.sub(r'\s*\([A-Z]{2,3}\)$', '', raw).title()
-
-    origin_fl  = _get_flag(origin_up)
-    dest_fl    = _get_flag(dest_up)
-    origin_nm  = _get_name(origin_up, origin_raw)
-    dest_nm    = _get_name(dest_up, destination_raw)
-
-    # Translate UPU names if needed
-    all_codes = [ev.get("eventCd", "") for ev in events]
-    all_names = [UPU_NAME.get(ev.get("eventCd", ""), ev.get("eventName", "")) for ev in events]
-    name_map = translate_upu_names(all_codes, all_names, lang)
+    origin_fl  = COUNTRY_FLAG.get(origin_up, "🌐")
+    dest_fl    = COUNTRY_FLAG.get(dest_up, "🌐")
+    origin_nm  = COUNTRY_NAME.get(origin_up, origin_raw.title())
+    dest_nm    = COUNTRY_NAME.get(dest_up, destination_raw.title())
 
     lines = [
         f"📦 {tracking_no}",
@@ -422,7 +342,7 @@ def format_tracking(
         latest   = events[0]
         ev_code  = latest.get("eventCd", "")
         ev_emoji = UPU_EMOJI.get(ev_code, "📦")
-        ev_name  = name_map.get(ev_code) or UPU_NAME.get(ev_code, latest.get("eventName", "Update"))
+        ev_name  = UPU_NAME.get(ev_code, latest.get("eventName", "Update"))
         lines.append(f"\n{ev_emoji} {ev_name}")
         if staleness["phrase"]:
             lines.append(staleness["phrase"])
@@ -433,7 +353,7 @@ def format_tracking(
     for ev in events[:8]:
         ev_code = ev.get("eventCd", "")
         # CRITICAL: use eventName (English), never eventNameLa
-        ev_name = name_map.get(ev_code) or UPU_NAME.get(ev_code) or ev.get("eventName", "Update")
+        ev_name = UPU_NAME.get(ev_code) or ev.get("eventName", "Update")
         ev_emoji = UPU_EMOJI.get(ev_code, "📦")
         ev_dt   = format_date_en(ev.get("eventDt", ""))
         # CRITICAL: use eventLocation (IMPC code), never eventLocationLa
@@ -456,31 +376,17 @@ def handle_tracking(task: dict, r: redis.Redis) -> dict:
     Cache result in cs:cache:tracking:{no} TTL=3600s
     """
     tracking_no = task.get("tracking_no", "").strip().upper()
-    # Default lang จาก reply_to profile
-    reply_to = task.get("reply_to", "")
-    default_lang = "lo" if "thaosuk" in reply_to else "en"
-    lang = task.get("lang", default_lang).lower()
     if not tracking_no:
         return {"status": "error", "error": "tracking_no missing"}
 
-    cache_key = f"cs:cache:tracking:{tracking_no}:{lang}"
+    cache_key = f"cs:cache:tracking:{tracking_no}"
 
     # Cache hit
     cached_raw = r.get(cache_key)
     if cached_raw:
         log.info(f"tracking {tracking_no}: cache hit")
         try:
-            cached = json.loads(cached_raw)
-            # ถ้า cache มี events ให้ reformat ด้วย lang ที่ถูกต้อง
-            if cached.get("events"):
-                cached["formatted"] = format_tracking(
-                    tracking_no,
-                    cached.get("origin", ""),
-                    cached.get("destination", ""),
-                    cached["events"],
-                    lang=lang,
-                )
-            return cached
+            return json.loads(cached_raw)
         except json.JSONDecodeError:
             pass  # cache corrupt — fall through
 
@@ -511,21 +417,18 @@ def handle_tracking(task: dict, r: redis.Redis) -> dict:
     origin      = data.get("originCountryName", "Unknown")
     destination = data.get("destinationCountryName", "Unknown")
     # CRITICAL: use trackingUpuEvent list; take eventName (EN) + eventLocation only
-    events = sorted(
-        [
-            {
-                "eventCd":       ev.get("eventCd", ""),
-                "eventName":     ev.get("eventName", ""),
-                "eventLocation": ev.get("eventLocation", ""),
-                "eventDt":       ev.get("eventDt", ""),
-            }
-            for ev in (data.get("trackingUpuEvent") or [])
-        ],
-        key=lambda e: e.get("eventDt", ""),
-        reverse=True,
-    )
+    events = [
+        {
+            "eventCd":       ev.get("eventCd", ""),
+            "eventName":     ev.get("eventName", ""),    # ✅ English only
+            "eventLocation": ev.get("eventLocation", ""), # ✅ IMPC code only
+            "eventDt":       ev.get("eventDt", ""),
+            # eventNameLa and eventLocationLa intentionally excluded
+        }
+        for ev in (data.get("trackingUpuEvent") or [])
+    ]
 
-    formatted  = format_tracking(tracking_no, origin, destination, events, lang=lang)
+    formatted  = format_tracking(tracking_no, origin, destination, events)
     staleness  = get_status_phrases(events)
     latest_cd  = events[0].get("eventCd", "") if events else ""
 
@@ -543,7 +446,7 @@ def handle_tracking(task: dict, r: redis.Redis) -> dict:
     }
 
     r.setex(cache_key, 3600, json.dumps(result, ensure_ascii=False))
-    log.info(f"tracking {tracking_no}: done ({latest_cd}, {staleness['status']}, lang={lang})")
+    log.info(f"tracking {tracking_no}: done ({latest_cd}, {staleness['status']})")
     return result
 
 # ---------------------------------------------------------------------------
@@ -601,18 +504,61 @@ def handle_pricing(task: dict, r: redis.Redis) -> dict:
         log.error(f"Pricing API error: {e}")
         return {"status": "error", "error": str(e)}
 
-    # Build human-readable formatted string (English)
-    direction = "domestic" if is_domestic else f"international (country_id={country_id})"
-    _d        = data.get("data") or {}
-    price_raw = _d.get("totalServicePrice") or _d.get("servicePrice") or "N/A"
-    currency  = _d.get("currency", "LAK")
+    # Build human-readable formatted string — lang-aware
+    lang      = task.get("lang", "lo")   # "lo" ລາວ | "th" ไทย | "en" English
+    price_raw = (data.get("data") or data).get("totalServicePrice") \
+             or (data.get("data") or data).get("totalPrice") \
+             or (data.get("data") or data).get("price") \
+             or "N/A"
+    currency  = (data.get("data") or data).get("currency", "LAK")
+
+    # Labels per language
+    _PRICING_LABELS = {
+        "lo": {
+            "title":    "ລາຄາບໍລິການ",
+            "weight":   "ນ້ຳໜັກ",
+            "domestic": "ພາຍໃນປະເທດ",
+            "intl":     "ຕ່າງປະເທດ",
+            "total":    "ລາຄາລວມ",
+            "qty":      "ຈຳນວນ",
+        },
+        "th": {
+            "title":    "ราคาบริการ",
+            "weight":   "น้ำหนัก",
+            "domestic": "ภายในประเทศ",
+            "intl":     "ต่างประเทศ",
+            "total":    "ราคารวม",
+            "qty":      "จำนวน",
+        },
+        "en": {
+            "title":    "Pricing",
+            "weight":   "Weight",
+            "domestic": "domestic",
+            "intl":     f"international (country_id={country_id})",
+            "total":    "Total",
+            "qty":      "Quantity",
+        },
+    }
+    lbl = _PRICING_LABELS.get(lang, _PRICING_LABELS["lo"])
+    direction = lbl["domestic"] if is_domestic else lbl["intl"]
+
+    # Service name mapping
+    _SVC_NAME = {
+        1:  {"lo": "EMS ຕ່າງປະເທດ",  "th": "EMS ต่างประเทศ",  "en": "EMS International"},
+        9:  {"lo": "EMS ພາຍໃນ",       "th": "EMS ภายใน",       "en": "EMS Domestic"},
+        2:  {"lo": "Parcel ຕ່າງປະເທດ","th": "Parcel ต่างประเทศ","en": "Parcel International"},
+        8:  {"lo": "Parcel ພາຍໃນ",    "th": "Parcel ภายใน",    "en": "Parcel Domestic"},
+        3:  {"lo": "ລົງທະບຽນ",        "th": "ลงทะเบียน",        "en": "Registered"},
+        10: {"lo": "ດ່ວນພິເສດ",       "th": "ด่วนพิเศษ",       "en": "Express"},
+    }
+    svc_name = _SVC_NAME.get(service_id, {}).get(lang, f"Service #{service_id}")
 
     formatted = (
-        f"📦 Pricing — Service #{service_id}\n"
-        f"Weight: {weight} kg  |  {direction}\n"
+        f"📦 {lbl['title']} — {svc_name}\n"
+        f"{lbl['weight']}: {weight} kg  |  {direction}\n"
         f"───────────────\n"
-        f"💰 Total: {price_raw} {currency}\n"
-        f"Quantity: {quantity}"
+        f"💰 {lbl['total']}: {price_raw:,} {currency}\n"
+        f"{lbl['qty']}: {quantity}"
     )
 
     result = {
@@ -641,108 +587,50 @@ def handle_offices(task: dict, r: redis.Redis) -> dict:
     province_id = task.get("province_id", "")
     cache_key   = f"cs:cache:offices:{province_id or 'all'}"
 
-    _cached_offices = None
     cached_raw = r.get(cache_key)
     if cached_raw:
         log.info(f"offices: cache hit ({cache_key})")
         try:
-            _cached_offices = json.loads(cached_raw).get("offices", [])
+            return json.loads(cached_raw)
         except json.JSONDecodeError:
             pass
 
+    log.info("offices: calling API")
+    lp_token = get_laopost_token(r)
 
+    try:
+        resp = requests.get(
+            f"{LAOPOST_BASE}/offices?q=getAll",
+            headers={"Authorization": f"Bearer {lp_token}"},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except requests.RequestException as e:
+        log.error(f"Offices API error: {e}")
+        return {"status": "error", "error": str(e)}
 
-    if _cached_offices is None:
-        log.info("offices: calling API")
-        lp_token = get_laopost_token(r)
-        try:
-            _offices_url = f"{LAOPOST_BASE}/offices?q=getAll"
-            if province_id:
-                _offices_url += f"&provinceId={province_id}"
-            resp = requests.get(
-                _offices_url,
-                headers={"Authorization": f"Bearer {lp_token}"},
-                timeout=15,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        except requests.RequestException as e:
-            log.error(f"Offices API error: {e}")
-            return {"status": "error", "error": str(e)}
-
-        _raw_list = data.get("data") or []
-        _cached_offices = _raw_list.get("rows") if isinstance(_raw_list, dict) else _raw_list if isinstance(_raw_list, list) else []
-
-        # Save to cache (unsorted)
-        _cache_result = {"status": "ok", "source": "api", "count": len(_cached_offices), "offices": _cached_offices, "formatted": ""}
-        r.setex(cache_key, 86400, json.dumps(_cache_result, ensure_ascii=False))
-        log.info(f"offices: cached {len(_cached_offices)} offices")
-
-    offices = _cached_offices
+    offices = (data.get("data") or {}).get("rows") or data.get("data") or []
 
     # Filter by province if requested
     if province_id and isinstance(offices, list):
         offices = [o for o in offices
                    if str(o.get("provinceId", "")) == str(province_id)]
 
-    # GPS-based sorting — ถ้ามี lat/lng ให้เรียงตามระยะทาง
-    # NOTE: sort หลัง cache load เสมอ — ไม่ save sorted result ลง cache
-    lat = task.get("lat") or task.get("latitude")
-    lng = task.get("lng") or task.get("longitude")
-
-    def _haversine(lat1, lng1, lat2, lng2):
-        R = 6371000  # meters
-        p = math.pi / 180
-        a = math.sin((lat2-lat1)*p/2)**2 + math.cos(lat1*p)*math.cos(lat2*p)*math.sin((lng2-lng1)*p/2)**2
-        return 2 * R * math.asin(math.sqrt(a))
-
-    if lat and lng:
-        try:
-            lat, lng = float(lat), float(lng)
-            def _dist(o):
-                olat = o.get("latitude") or o.get("lat")
-                olng = o.get("longitude") or o.get("lng")
-                if olat and olng:
-                    return _haversine(lat, lng, float(olat), float(olng))
-                return 999999
-            offices = sorted(offices, key=_dist)
-            # Filter ตามรัศมี (default 5km) — ถ้าไม่มีผลในรัศมี fallback top5
-            radius_m = float(task.get("radius", 5000))
-            in_radius = [o for o in offices if _dist(o) <= radius_m]
-            offices = in_radius if in_radius else offices[:5]
-        except Exception:
-            pass
-
-
-    # Format offices
-    # - ไม่มี GPS → แสดงทั้งหมด (ไม่ตัด)
-    # - มี GPS → offices ถูก filter รัศมีแล้ว แสดงทั้งหมดที่ filter ได้
-    display = offices
+    # Format top-5 for WhatsApp (full list in raw)
     lines = ["🏣 Lao Post Offices", "───────────────"]
-    for o in display:
+    for o in offices[:5]:
         name = o.get("name") or o.get("officeName") or "Office"
         addr = o.get("address") or o.get("district") or ""
         phone = o.get("phone") or ""
-        # แสดงระยะทางถ้ามี GPS
-        dist_str = ""
-        if lat and lng:
-            olat = o.get("latitude") or o.get("lat")
-            olng = o.get("longitude") or o.get("lng")
-            if olat and olng:
-                d = _haversine(lat, lng, float(olat), float(olng))
-                dist_str = f" ({d/1000:.1f} km)" if d >= 1000 else f" ({int(d)} m)"
-        lines.append(f"• {name}{dist_str}")
+        lines.append(f"• {name}")
         if addr:
             lines.append(f"  📍 {addr}")
         if phone:
             lines.append(f"  📞 {phone}")
-        # Google Maps link ถ้ามีพิกัด
-        olat = o.get("latitude") or o.get("lat")
-        olng = o.get("longitude") or o.get("lng")
-        if olat and olng:
-            lines.append(f"  🗺️ https://maps.google.com/?q={olat},{olng}")
 
-    # ไม่แสดง "...and more" — แสดงครบทุกสาขาที่ filter แล้ว
+    if len(offices) > 5:
+        lines.append(f"…and {len(offices) - 5} more offices")
 
     result = {
         "status":    "ok",
@@ -991,13 +879,13 @@ def handle_postcode(task: dict, r: redis.Redis) -> dict:
     # Format top results
     lines = ["📮 Postcode Lookup", "───────────────"]
     for pc in rows[:5]:
-        code = pc.get("postcode") or pc.get("code") or "N/A"
-        # district / province อาจเป็น nested object
-        dist_raw = pc.get("district") or {}
-        prov_raw = pc.get("province") or {}
-        dist = dist_raw.get("nameEn") or dist_raw.get("name") or (dist_raw if isinstance(dist_raw, str) else "")
-        prov = prov_raw.get("nameEn") or prov_raw.get("name") or (prov_raw if isinstance(prov_raw, str) else "")
-        lines.append(f"• {code}  {dist}, {prov}".rstrip(", "))
+        code  = pc.get("postcode") or pc.get("code") or "N/A"
+        vill  = pc.get("village") or pc.get("villageLa") or ""
+        dist  = pc.get("district") or ""
+        prov  = pc.get("province") or ""
+        lines.append(f"• {code}  {vill}")
+        if dist or prov:
+            lines.append(f"  {dist}, {prov}".strip(", "))
 
     if not rows:
         lines.append("No postcodes found for the given area.")
@@ -1018,163 +906,14 @@ def handle_postcode(task: dict, r: redis.Redis) -> dict:
 # Router
 # ---------------------------------------------------------------------------
 
-# ---------------------------------------------------------------------------
-# handle_services
-# ---------------------------------------------------------------------------
-
-def handle_services(task: dict, r: redis.Redis) -> dict:
-    """
-    GET LaoPost /api/services
-    Cache: cs:cache:services:{domestic} TTL=86400s
-    task: { domestic: true/false/null }
-    """
-    domestic = task.get("domestic")
-    cache_key = f"cs:cache:services:{domestic}"
-
-    cached_raw = r.get(cache_key)
-    if cached_raw:
-        log.info(f"services: cache hit ({cache_key})")
-        try:
-            return json.loads(cached_raw)
-        except json.JSONDecodeError:
-            pass
-
-    log.info(f"services: calling API domestic={domestic}")
-    lp_token = get_laopost_token(r)
-    all_rows = []
-
-
-    for page in [1, 2, 3]:
-        try:
-            resp = requests.get(
-                f"{LAOPOST_BASE}/services",
-                params={"page": page},
-                headers={"Authorization": f"Bearer {lp_token}"},
-                timeout=15,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            rows = (data.get("data") or {}).get("rows") or []
-            if not rows:
-                break
-            all_rows.extend(rows)
-            if not (data.get("data") or {}).get("nextPage"):
-                break
-        except requests.RequestException as e:
-            log.error(f"Services API error: {e}")
-            return {"status": "error", "error": str(e)}
-
-    if domestic is not None:
-        all_rows = [s for s in all_rows if s.get("domestic") == domestic]
-
-    lines = ["📋 ບໍລິການໄປສະນີລາວ", "───────────────"]
-    for s in all_rows:
-        dom_label = "ພາຍໃນ" if s.get("domestic") else "ຕ່າງປະເທດ"
-        name = s.get("name", "").split(" - ")[0].strip()
-        lines.append(f"• {name} (ID:{s['id']}) — {dom_label}")
-
-    result = {
-        "status":    "ok",
-        "source":    "api",
-        "count":     len(all_rows),
-        "formatted": "\n".join(lines),
-        "services":  [{"id": s["id"], "name": s["name"],
-                       "code": s.get("code", ""),
-                       "domestic": s.get("domestic", False)} for s in all_rows],
-    }
-
-    r.setex(cache_key, 86400, json.dumps(result, ensure_ascii=False))
-    log.info(f"services: done count={len(all_rows)}")
-    return result
-
-
-# ---------------------------------------------------------------------------
-# handle_detect_location
-# ---------------------------------------------------------------------------
-
-def handle_detect_location(task: dict, r: redis.Redis) -> dict:
-    """
-    ตรวจว่าชื่อสถานที่อยู่ในลาวหรือไม่ โดย search postcode API
-    task: { place_name: "ປາກເຊ" }
-    """
-    place = str(task.get("place_name", "")).strip().lower()
-    if not place:
-        return {"status": "error", "error": "place_name missing"}
-
-    # ดึง postcode cache
-    # ดึง postcode cache ทั้งหมด (157 records, 16 pages)
-    cache_key = "cs:cache:postcode:all"
-    cached_raw = r.get(cache_key)
-    if not cached_raw:
-        lp_token = get_laopost_token(r)
-        all_rows = []
-        try:
-            for page in range(1, 20):
-                resp = requests.get(
-                    f"{LAOPOST_BASE}/postcodes",
-                    params={"page": page},
-                    headers={"Authorization": f"Bearer {lp_token}"},
-                    timeout=15,
-                )
-                resp.raise_for_status()
-                data = resp.json().get("data", {})
-                rows = data.get("rows", [])
-                if not rows:
-                    break
-                all_rows.extend(rows)
-                if not data.get("nextPage"):
-                    break
-            cache_data = {"status": "ok", "postcodes": all_rows}
-            r.setex(cache_key, 86400, json.dumps(cache_data, ensure_ascii=False))
-            log.info(f"detect_location: cached {len(all_rows)} postcodes")
-        except Exception as e:
-            return {"status": "error", "error": str(e)}
-    else:
-        cache_data = json.loads(cached_raw)
-
-    postcodes = cache_data.get("postcodes", [])
-
-    for pc in postcodes:
-        dist = pc.get("district") or {}
-        prov = pc.get("province") or {}
-        dist_en = (dist.get("nameEn") or "").lower()
-        dist_lo = (dist.get("name") or "").lower()
-        prov_en = (prov.get("nameEn") or "").lower()
-        prov_lo = (prov.get("name") or "").lower()
-        prov_id = prov.get("id") or dist.get("provinceId")
-
-        for name in [dist_en, dist_lo, prov_en, prov_lo]:
-            if name and (place in name or name in place):
-                return {
-                    "status":        "ok",
-                    "is_domestic":   True,
-                    "province_id":   str(prov_id or ""),
-                    "province_name": prov.get("nameEn") or prov.get("name") or "",
-                    "district_name": dist.get("nameEn") or dist.get("name") or "",
-                    "confidence":    "high",
-                    "formatted":     f"✅ {task.get('place_name')} ຢູ່ໃນລາວ (isDomestic=true)",
-                }
-
-    return {
-        "status":        "ok",
-        "is_domestic":   False,
-        "province_id":   "",
-        "province_name": "",
-        "confidence":    "low",
-        "formatted":     f"🌐 {task.get('place_name')} ບໍ່ພົບໃນລາວ (isDomestic=false)",
-    }
-
-
 HANDLERS = {
-    "tracking":        handle_tracking,
-    "pricing":         handle_pricing,
-    "offices":         handle_offices,
-    "members":         handle_members,
-    "otp":             handle_otp,
-    "sms":             handle_sms,
-    "postcode":        handle_postcode,
-    "services":        handle_services,
-    "detect_location": handle_detect_location,
+    "tracking": handle_tracking,
+    "pricing":  handle_pricing,
+    "offices":  handle_offices,
+    "members":  handle_members,
+    "otp":      handle_otp,
+    "sms":      handle_sms,
+    "postcode": handle_postcode,
 }
 
 
