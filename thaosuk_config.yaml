@@ -1,7 +1,7 @@
 model:
   base_url: https://openrouter.ai/api/v1
   context_length: 65536
-  default: google/gemini-2.5-flash
+  default: qwen/qwen3-235b-a22b
   provider: openrouter
 providers: {}
 fallback_providers: []
@@ -123,7 +123,7 @@ auxiliary:
     timeout: 360
     extra_body: {}
   compression:
-    provider: anthropic
+    provider: openrouter
     model: ''
     base_url: ''
     api_key: ''
@@ -331,13 +331,14 @@ discord:
 whatsapp:
   enabled: true
   mode: bot
-  bridge_port: 3001
-  require_mention: false
+  bridge_port: 3000
+  require_mention: true
+  session_path: /home/surasak/.hermes/whatsapp-thaosuk/session
 telegram:
   reactions: false
   channel_prompts: {}
   allowed_chats: ''
-  enabled: true
+  enabled: false
   require_mention: true
 mattermost:
   require_mention: true
@@ -419,7 +420,7 @@ session_reset:
   idle_minutes: 1440
   notify: false
 extra:
-  bridge_bridge_port: 3001
+  bridge_bridge_port: 3000
 fallback_model:
   model: google/gemini-2.5-flash
   provider: openrouter
